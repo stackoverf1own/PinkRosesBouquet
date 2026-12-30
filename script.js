@@ -8,6 +8,10 @@ const messageStart = 11.6;
 const lettersPerSecond = 10;
 const heart = "♥";
 
+const bloomDuration = 2.65; // seconds per flower
+const characters = 'iloveyou';
+const leafSize = 1; // Try 0.85 for a more compact outline.
+
 // A fixed seed keeps the ASCII textures identical across replays.
 const canvas = document.querySelector('canvas'),
   c = canvas.getContext('2d');
@@ -42,71 +46,117 @@ function layer(w, h, d = 2) {
   return g
 }
 
-// function glyph(g, x, y, size, color, opacity = 1, chars = '01abcdefghijklmnopqrstuvwxyz#@%&+*') {
-function glyph(g, x, y, size, color, opacity = 1, chars = 'iloveyou') {
+function glyph(g, x, y, size, color, opacity = 1, chars = characters) {
   g.globalAlpha = clamp(opacity);
   g.fillStyle = color;
   g.font = 'bold ' + size + 'px monospace';
   g.fillText(chars[Math.floor(rand() * chars.length)], x, y);
   g.globalAlpha = 1
 }
-// Each petal is a flared surface. Letter rows follow the curling rim.
-function rose() {
-  const g = layer(300, 230, 4);
-  const angles = Array.from({
-    length: 8
-  }, () => rand() * tau);
+// Precompute the closed and open surfaces. Each letter belongs to one
+// point on a petal throughout the animation, including on replay.
+function buildRose() {
+  const petals = [];
+  const angles = Array.from({ length: 8 }, () => rand() * tau);
   for (let step = 0; step < 16; step++) {
     const k = step < 8 ? step : 15 - step;
-    const R = [122, 102, 82, 65, 49, 34, 21, 11][k],
-      n = [7, 6, 6, 5, 5, 4, 4, 3][k];
-    let offset = angles[k];
+    const R = [122, 102, 82, 65, 49, 34, 21, 11][k];
+    const n = [7, 6, 6, 5, 5, 4, 4, 3][k];
     for (let i = 0; i < n; i++) {
-      const angle = offset + i * tau / n,
-        span = PI / n * 1.32;
-      if ((sin(angle) > 0) != (step >= 8)) continue;
-      const high = rand() * 6,
-        tilt = rand() * 0.18 - .09;
+      const angle = angles[k] + i * tau / n;
+      if ((sin(angle) > 0) !== (step >= 8)) continue;
+      const span = PI / n * 1.32;
+      const high = rand() * 6, tilt = rand() * .18 - .09;
+      const delay = k * .061 + rand() * .09;
+      const rows = Math.ceil(3 + R / 28);
+      const bands = [];
 
+      // u runs across the petal. v runs from its base to its curling lip.
       function point(u, v) {
-        let a = angle + u * span + .10 * (1 - v),
-          edge = 1 - u * u;
-        let r = R * (.81 + .19 * v + .09 * edge + tilt * u + .035 * sin(6 * u + k));
-        let y = R * .51 - 52 + r * sin(a) * .48 + u * u * R * .115 + 3 * sin(4 * u + i) - high;
-        return [r * cos(a), y + (1 - v) * (12 + R * .19)]
+        const edge = 1 - u * u;
+        const a = angle + u * span + .10 * (1 - v);
+        const r = R * (.81 + .19 * v + .09 * edge + tilt * u + .035 * sin(6 * u + k));
+        const openX = r * cos(a);
+        const openY = R * .51 - 52 + r * sin(a) * .48 + u * u * R * .115 +
+          3 * sin(4 * u + i) - high + (1 - v) * (12 + R * .19);
+        const budAngle = a + .78 * v;
+        const budRadius = (39 - 4.5 * k) * (.35 + .68 * sin(PI * v));
+        const x = budRadius * cos(budAngle);
+        const y = 62 - v * (89 + k * 3 + high + 16 * edge) +
+          budRadius * sin(budAngle) * .29;
+        return { x, y, dx: openX - x, dy: openY - y, curl: R * .24 * v * v };
       }
-      const rows = Math.ceil(3 + R / 32);
+
       for (let j = 0; j < rows; j++) {
-        const v = j / rows,
-          light = .25 + .75 * v;
-        g.beginPath();
-        for (let m = 0; m <= 40; m++) g.lineTo(...point(m / 20 - 1, v));
-        for (let m = 40; m >= 0; m--) g.lineTo(...point(m / 20 - 1, v + 1 / rows));
-        g.closePath();
-        g.fillStyle = 'rgb(' + Math.floor(23 + light * light * 72 + k * 6) + ',4,39)';
-        g.fill();
+        const v = j / rows, light = .25 + .75 * v;
+        const shape = [], letters = [];
+        for (let m = 0; m <= 16; m++) shape.push(point(m / 8 - 1, v));
+        for (let m = 16; m >= 0; m--) shape.push(point(m / 8 - 1, v + 1 / rows));
         const count = Math.ceil(R * span * (.82 + .18 * v) * 2 / 4.25);
         for (let m = 0; m < count; m++) {
-          let u = 2 * (m + .5) / count - 1,
-            [x, y] = point(u, v + .55 / rows);
-          glyph(g, x, y, 6.5, v > .72 && k < 4 ? '#ffbbdf' : '#ff5099', (.58 + rand() * .52) * light * (1 -
-            .36 * u * u))
+          const u = 2 * (m + .5) / count - 1;
+          const p = point(u, v + .55 / rows);
+          p.opacity = clamp((.58 + rand() * .52) * light * (1 - .36 * u * u));
+          p.char = characters[Math.floor(rand() * characters.length)];
+          letters.push(p);
         }
+        bands.push({
+          shape, letters,
+          shadow: 'rgb(' + Math.floor(23 + light * light * 72 + k * 6) + ',4,39)',
+          color: v > .72 && k < 4 ? '#ffbbdf' : '#ff5099'
+        });
+      }
+      petals.push({ delay, bands });
+    }
+  }
+  return petals;
+}
+
+// Back petals are drawn first. Outer layers peel away before the inner spiral.
+function bloomFrame(flower, progress) {
+  const frame = Math.round(progress * 90);
+  if (flower.last === frame) return flower.g.canvas;
+  flower.last = frame;
+  const g = flower.g;
+  g.clearRect(-150, -115, 300, 230);
+  g.font = 'bold 6.5px monospace';
+  for (const petal of flower.petals) {
+    const open = smooth((frame / 90 - petal.delay) / .42);
+    const bend = sin(PI * open);
+    for (const band of petal.bands) {
+      g.globalAlpha = 1;
+      g.beginPath();
+      for (const p of band.shape) {
+        g.lineTo(p.x + p.dx * open, p.y + p.dy * open - p.curl * bend);
+      }
+      g.closePath();
+      g.fillStyle = band.shadow;
+      g.fill();
+      g.fillStyle = band.color;
+      for (const p of band.letters) {
+        g.globalAlpha = p.opacity * (.66 + .34 * open);
+        g.fillText(p.char, p.x + p.dx * open, p.y + p.dy * open - p.curl * bend);
       }
     }
   }
-  return g.canvas
+  g.globalAlpha = 1;
+  return g.canvas;
 }
-// Each row: x, y, size, rotation (radians), bloom start (seconds).
+
+// x, y, fixed size, angle in radians, opening time in seconds
 const flowers = [
-  [17, -258, .66, 0, 8.6],
-  [-108, -220, .86, -.24, 3],
-  [116, -218, .85, .26, 4.6],
-  [-157, -116, .8, -.38, 6],
-  [158, -112, .81, .35, 7.4],
-  [0, -52, .86, .05, 9.6],
-  [0, -152, 1.06, 0, -2]
-].map(a => [...a, rose()]);
+  [17, -252, .66, 0, 8.05],
+  [-108, -216, .84, -.24, 2.35],
+  [116, -214, .83, .26, 3.65],
+  [-157, -116, .78, -.38, 4.85],
+  [158, -112, .79, .35, 6.05],
+  [0, -52, .86, .05, 8.85],
+  [0, -152, 1.06, 0, 0]
+].map(([x, y, size, angle, delay]) => ({
+  x, y, size, angle, delay, petals: buildRose(), last: -1,
+  g: layer(300, 230, delay === 0 ? 4 : 2)
+}));
+
 // Build the greenery and ribbon once and reuse them on every frame.
 const base = layer(640, 800),
   bow = layer(640, 800);
@@ -135,6 +185,62 @@ for (let i = 0; i < 115; i++) {
     if (j < 60) glyph(base, u * (17 + j * .86) + rand() * 2, 160 + j * 3 - u * u * 9, 4.6, '#f5dbc8',
       rand() * .51)
   }
+}
+
+// A small calyx cradles each closed bud. Fade it as the petals spread.
+const calyx = layer(130, 280);
+for (let j = 0; j < 66; j++) {
+  const y = 60 + j * 3;
+  for (let k = -1; k <= 1; k++) {
+    glyph(calyx, k * 3 + 2 * sin(j * .08), y - 120, 5,
+      k === 1 ? '#93dea6' : '#319869', .9 * (1 - smooth((j - 29) / 35)));
+  }
+}
+for (let side of [-1, 1]) {
+  leaf(calyx, 0, -54, side * 38, -105, 6, side * 8);
+  leaf(calyx, 0, -54, side * 17, -87, 5, side * 3);
+}
+
+// Two leaf layers keep the outline readable without covering flower centers.
+const backLeaves = layer(640, 800);
+const frontLeaves = layer(640, 800);
+
+function leaf(g, x, y, tipX, tipY, width, bend) {
+  const dx = (tipX - x) * leafSize, dy = (tipY - y) * leafSize;
+  const length = Math.hypot(dx, dy);
+  function point(t, u) {
+    const arc = sin(PI * t);
+    const offset = arc * bend + u * width * leafSize * arc ** .83 *
+      (1 + .055 * sin(t * 58));
+    return [x + dx * t - offset * dy / length, y + dy * t + offset * dx / length];
+  }
+  g.beginPath();
+  for (let i = 0; i <= 48; i++) g.lineTo(...point(i / 48, -1));
+  for (let i = 48; i >= 0; i--) g.lineTo(...point(i / 48, 1));
+  g.closePath();
+  g.fillStyle = '#06281f';
+  g.fill();
+  for (let i = 0; i < length / 3; i++) {
+    const t = i * 3 / length;
+    const columns = Math.ceil(width * leafSize * sin(PI * t) / 3);
+    for (let j = -columns; j <= columns; j++) {
+      const u = j / Math.max(1, columns);
+      const vein = j === 0 || Math.abs(sin((t - .14 * Math.abs(u)) * PI * 6)) < .15;
+      const color = vein ? '#9ce6a7' : u < 0 ? '#44c68d' : '#21936f';
+      glyph(g, ...point(t, u), 5, color, .55 + rand() * .43);
+    }
+  }
+}
+
+for (const side of [-1, 1]) {
+  const pair = (g, x, y, tx, ty, width, curve) =>
+    leaf(g, side * x, y, side * tx, ty + side * 5, width, side * curve);
+  pair(backLeaves, 52, -194, 96, -322, 23, -10);
+  pair(backLeaves, 125, -139, 215, -275, 26, 8);
+  pair(backLeaves, 173, -84, 282, -198, 29, -5);
+  pair(backLeaves, 128, 12, 286, -58, 31, 13);
+  pair(frontLeaves, 70, 58, 178, -49, 23, -2);
+  pair(frontLeaves, 34, 97, 164, 33, 19, 5);
 }
 
 function strip(count, width, path) {
@@ -227,26 +333,38 @@ function drawAt(t) {
   c.translate(0, 170 * (zoom - 1) / 1.55 + 3 * sin(t * 1.4));
   c.globalAlpha = smooth((t - .6) / 1.45);
   c.drawImage(base.canvas, -320, -400, 640, 800);
+  c.drawImage(backLeaves.canvas, -320, -400, 640, 800);
   c.shadowColor = `rgba(255, 239, 222, ${0.6 + 0.3 * glow})`;
   c.shadowBlur = S * (7 + 22 * glow);
   c.drawImage(bow.canvas, -320, -400, 640, 800);
   c.globalAlpha = 1;
-  for (let [x, y, size, angle, delay, img] of flowers) {
-    let bloom = smooth((t - delay) / 1.45);
-    if (!bloom) continue;
+  c.shadowBlur = 0;
+  for (const flower of flowers) {
+    const { x, y, size, angle, delay } = flower;
+    const age = t - delay;
+    if (age < -.38) continue;
+    const visibility = delay === 0 ? 1 : smooth((age + .38) / .38);
+    const img = bloomFrame(flower, clamp(age / bloomDuration));
     c.save();
-    c.translate(x, y + 28 * (1 - bloom));
-    c.rotate(angle + .28 * (1 - bloom));
-    c.scale(size * bloom ** .85, size * bloom ** .5);
+    c.globalAlpha = visibility;
+    c.translate(x, y);
+    c.rotate(angle);
+    // The mount stays fixed. Only the individual petal surfaces change.
+    c.scale(size, size);
+    c.globalAlpha = visibility * (1 - smooth(age / (bloomDuration * .52)));
+    if (c.globalAlpha > 0) c.drawImage(calyx.canvas, -65, -20, 130, 280);
+    c.globalAlpha = visibility;
     c.shadowColor = `rgba(255, 56, 132, ${0.65 + 0.28 * glow})`;
     c.shadowBlur = S * (12 + 38 * glow) * zoom;
     c.drawImage(img, -150, -115, 300, 230);
     c.shadowBlur = 0;
     c.globalCompositeOperation = 'screen';
-    c.globalAlpha = .18 + .42 * glow;
+    c.globalAlpha = visibility * (.18 + .42 * glow);
     c.drawImage(img, -150, -115, 300, 230);
     c.restore()
   }
+  c.globalAlpha = smooth((t - .75) / 1.45);
+  c.drawImage(frontLeaves.canvas, -320, -400, 640, 800);
   c.restore();
   petals(true);
   c.textAlign = 'center';
